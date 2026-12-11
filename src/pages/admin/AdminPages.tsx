@@ -10,6 +10,7 @@ import { useToast } from '@/context/ToastContext'
 import { categories } from '@/data/categories'
 import { countries } from '@/data/countries'
 import { authService } from '@/services/auth'
+import { isMongoAuthEnabled } from '@/services/backend'
 import { catalogService } from '@/services/catalog'
 import { APP_NAME, FREE_QUESTIONS } from '@/utils/constants'
 import { progressService } from '@/services/progress'
@@ -301,9 +302,11 @@ function questionAllowance(user: SessionUser) {
 function StudentRow({
   user,
   onAdd,
+  onSetPassword,
 }: {
   user: SessionUser
   onAdd: (user: SessionUser, amount: number) => Promise<void>
+  onSetPassword?: (user: SessionUser) => void
 }) {
   const [amount, setAmount] = useState('10')
   const [saving, setSaving] = useState(false)
@@ -344,6 +347,13 @@ function StudentRow({
           </button>
         </form>
       </td>
+      {onSetPassword ? (
+        <td className="px-3 py-3">
+          <Button variant="secondary" onClick={() => onSetPassword(user)}>
+            Set password
+          </Button>
+        </td>
+      ) : null}
     </tr>
   )
 }
@@ -360,6 +370,29 @@ export function AdminStudentsPage() {
   const [countryCode, setCountryCode] = useState('AE')
   const [mobile, setMobile] = useState('')
   const [students, setStudents] = useState<SessionUser[]>(() => authService.listUsers())
+  // MongoDB sign-in has no reset emails (lead's decision), so admins set new passwords here.
+  const canSetPasswords = isMongoAuthEnabled()
+  const [resetting, setResetting] = useState<SessionUser | null>(null)
+  const [newPassword, setNewPassword] = useState('')
+  const [settingPassword, setSettingPassword] = useState(false)
+
+  async function saveNewPassword() {
+    if (!resetting) return
+    if (newPassword.length < 8) {
+      push('error', 'Use a password of at least 8 characters')
+      return
+    }
+    setSettingPassword(true)
+    const result = await authService.adminSetPassword(resetting.id, newPassword)
+    setSettingPassword(false)
+    if (!result.ok) {
+      push('error', 'Could not set the password', result.message)
+      return
+    }
+    push('success', 'Password updated', `${resetting.email}: ${result.message}`)
+    setResetting(null)
+    setNewPassword('')
+  }
 
   useEffect(() => {
     void authService.refreshUsers().then(setStudents)
@@ -433,15 +466,37 @@ export function AdminStudentsPage() {
               <th className="px-3 py-2">Role</th>
               <th className="px-3 py-2">Joined</th>
               <th className="px-3 py-2">Add points</th>
+              {canSetPasswords ? <th className="px-3 py-2">Password</th> : null}
             </tr>
           </thead>
           <tbody>
             {filtered.map((user) => (
-              <StudentRow key={user.id} user={user} onAdd={addPoints} />
+              <StudentRow
+                key={user.id}
+                user={user}
+                onAdd={addPoints}
+                onSetPassword={canSetPasswords ? (item) => { setNewPassword(''); setResetting(item) } : undefined}
+              />
             ))}
           </tbody>
         </table>
       </AdminTable>
+      <Modal open={resetting !== null} title="Set new password" onClose={() => setResetting(null)}>
+        <div className="grid gap-4">
+          <p className="text-sm text-muted">
+            For {resetting?.fullName} ({resetting?.email}). They will be signed out everywhere and sign in with this password. Tell them the new password privately.
+          </p>
+          <Input label="New password" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setResetting(null)}>
+              Cancel
+            </Button>
+            <Button loading={settingPassword} onClick={() => void saveNewPassword()}>
+              Set password
+            </Button>
+          </div>
+        </div>
+      </Modal>
       <Modal open={creating} title="Create student" onClose={() => setCreating(false)}>
         <div className="grid gap-4">
           <Input label="Full name" value={fullName} onChange={(event) => setFullName(event.target.value)} />
